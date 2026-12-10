@@ -49,6 +49,20 @@ class McpEndpointTests {
 	}
 
 	@Test
+	void resourcesListContainsServerTime() throws Exception {
+		String body = post("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"resources/list\"}");
+		assertThat(body).contains("\"time://server\"");
+	}
+
+	@Test
+	void serverTimeResourceRead() throws Exception {
+		String body = post("""
+				{"jsonrpc":"2.0","id":6,"method":"resources/read",
+				 "params":{"uri":"time://server"}}""");
+		assertThat(body).containsPattern("\\d{4}-\\d{2}-\\d{2}T");
+	}
+
+	@Test
 	void serverTimeToolCall() throws Exception {
 		String body = post("""
 				{"jsonrpc":"2.0","id":4,"method":"tools/call",

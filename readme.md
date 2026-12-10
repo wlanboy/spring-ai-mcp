@@ -1,26 +1,42 @@
 # Spring AI based MCP Hello World Server
 
-Ein minimaler MCP-Server (Model Context Protocol) auf Basis von Spring Boot 4 und Spring AI 2.0.
+Ein minimaler MCP-Server (Model Context Protocol) auf Basis von Spring Boot 4.2 und Spring AI 2.1.
 
 Das **Model Context Protocol** ist ein offener Standard, mit dem KI-Modelle (z. B. Claude, GPT)
 strukturiert auf externe Tools und Dienste zugreifen können.
 
-Dieses Projekt zeigt den kleinstmöglichen Aufbau:
+Dieses Projekt zeigt einen kleinen, produktionsnahen Aufbau:
 
 | Schicht | Technologie |
 |---|---|
-| HTTP-Transport | Spring WebMVC oder WebFlux (SSE) |
-| MCP-Protokollstack | `spring-ai-starter-mcp-server-webmvc` / `-webflux` |
-| Tool-Definition | `@Tool`-Annotation auf einfachen Spring-Beans |
+| HTTP-Transport | Spring WebMVC auf Jetty statt Tomcat, mit virtuellen Threads |
+| MCP-Protokollstack | `spring-ai-starter-mcp-server-webmvc` (MCP Java SDK 2.2) |
+| Tool-Definition | `@McpTool`, `@McpToolParam` und `@McpResource` auf einer Spring-Bean |
+| Betrieb | Spring Boot Actuator mit Liveness- und Readiness-Probes, Graceful Shutdown |
 | Build | Standard-Maven-Build (`spring-boot-maven-plugin`) |
 
-Die enthaltenen Beispiel-Tools (`greet`, `serverTime`) demonstrieren das Grundprinzip
-und lassen sich als Vorlage für eigene Integrationen verwenden.
+Der Server bietet zwei Tools (`greet`, `serverTime`) und eine Ressource (`time://server`). Sie
+zeigen das Grundprinzip und lassen sich als Vorlage für eigene Integrationen verwenden.
 
 ## Voraussetzungen
 
 - Java 25
-- Maven 3.9+
+- Maven 3.9+ (oder der mitgelieferte Wrapper `./mvnw`)
+
+## Projektaufbau
+
+```text
+src/main/java/com/example/helloworld/
+  HelloworldApplication.java   Spring-Boot-Einstiegspunkt, sonst leer
+  HelloWorldTools.java         Tools und Ressource als annotierte Methoden
+src/main/resources/
+  application.properties       MCP-, Jetty-, Shutdown- und Actuator-Konfiguration
+src/test/java/com/example/helloworld/
+  HelloWorldToolsTests.java    Unit-Tests der Tool-Methoden
+  McpEndpointTests.java        HTTP-Tests gegen /mcp im Modus STATELESS
+  McpModernEndpointTests.java  HTTP-Tests gegen /mcp im Modus MODERN
+  HelloworldApplicationTests.java  Kontext-Test
+```
 
 ## Arbeitsschritte
 
@@ -28,30 +44,26 @@ und lassen sich als Vorlage für eigene Integrationen verwenden.
 
 ```bash
 curl -s -o spring-init.zip "https://start.spring.io/starter.zip?\
-type=maven-project&language=java&bootVersion=4.1.0\
+type=maven-project&language=java&bootVersion=4.2.0\
 &groupId=com.example&artifactId=helloworld\
 &packageName=com.example.helloworld&javaVersion=25\
-&dependencies=configuration-processor,spring-ai-mcp-server"
+&dependencies=configuration-processor,spring-ai-mcp-server,actuator"
 unzip spring-init.zip
 ```
 
 Spring Initializr liefert ein fertiges Maven-Projekt mit `mvnw`, `.gitignore` und
-einer leeren `HelloworldApplication.java`.
-
-> **Hinweis:** `spring-ai-mcp-server` erzeugt den Servlet-Starter
-> `spring-ai-starter-mcp-server`. In Schritt 2 wird das Artifact auf die
-> WebFlux-Variante `spring-ai-starter-mcp-server-webflux` geändert.
+einer leeren `HelloworldApplication.java`. Die Spring-AI-Version steuert die BOM
+`org.springframework.ai:spring-ai-bom` über die Property `spring-ai.version` (hier `2.1.0`).
+Spring AI 2.1 ist für Spring Boot 4.2 gebaut, beide Versionen sollten gemeinsam
+angehoben werden.
 
 ---
 
 ### 2. pom.xml anpassen
 
-Eine Anpassung gegenüber dem generierten Stand:
-
-**Generierten MCP-Starter auf WebMVC oder WebFlux-Variante umstellen:**
-
-Der Initializr erzeugt den Servlet-basierten Starter. Den `artifactId` auf die
-reaktive Variante ändern:
+**MCP-Starter auf die WebMVC-Variante umstellen.** Der Initializr erzeugt
+`spring-ai-starter-mcp-server`. Dieser Starter bedient nur STDIO. Für HTTP den
+`artifactId` ändern:
 
 ```xml
 <!-- generiert (ersetzen): -->
@@ -59,151 +71,300 @@ reaktive Variante ändern:
 
 <!-- ersetzen durch: -->
 <artifactId>spring-ai-starter-mcp-server-webmvc</artifactId>
-
-<!-- ersetzen durch: -->
-<artifactId>spring-ai-starter-mcp-server-webflux</artifactId>
 ```
 
-Der Starter zieht WebFlux, Reactor und den MCP-Protokollstack selbst mit —
-`spring-boot-starter-webflux` muss nicht separat eingetragen werden.
+Für einen reaktiven Server gibt es alternativ `spring-ai-starter-mcp-server-webflux`
+mit `spring.ai.mcp.server.type=ASYNC`. Dieses Projekt nutzt WebMVC mit virtuellen
+Threads, damit die Tool-Methoden einfacher blockierender Code bleiben.
+
+**Jetty statt Tomcat.** Der WebMVC-Starter bringt Tomcat mit. Das Projekt schließt
+ihn aus und bindet Jetty ohne WebSocket-Module ein, weil MCP über HTTP kein
+WebSocket nutzt:
+
+```xml
+<dependency>
+    <groupId>org.springframework.ai</groupId>
+    <artifactId>spring-ai-starter-mcp-server-webmvc</artifactId>
+    <exclusions>
+        <exclusion>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-tomcat</artifactId>
+        </exclusion>
+    </exclusions>
+</dependency>
+
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-jetty</artifactId>
+    <exclusions>
+        <exclusion>
+            <groupId>jakarta.websocket</groupId>
+            <artifactId>*</artifactId>
+        </exclusion>
+        <exclusion>
+            <groupId>org.eclipse.jetty.ee11.websocket</groupId>
+            <artifactId>*</artifactId>
+        </exclusion>
+    </exclusions>
+</dependency>
+```
 
 ---
 
-### 3. Tool-Klasse erstellen (`HelloWorldTools.java`)
+### 3. Tools und Ressource definieren (`HelloWorldTools.java`)
 
-MCP-Tools sind einfache Spring-Beans, deren Methoden mit `@Tool` annotiert
-werden. Die `description` erscheint im MCP-Toolkatalog und wird vom
-KI-Modell für die Tool-Auswahl genutzt.
+Tools sind Methoden einer Spring-Bean mit `@McpTool`. Der Annotation-Scanner von
+Spring AI (`spring.ai.mcp.server.annotation-scanner.enabled`, Default `true`)
+findet sie beim Start und meldet sie beim MCP-Server an. Ein eigener
+`ToolCallbackProvider`-Bean ist dafür nicht nötig.
 
 ```java
 @Service
 public class HelloWorldTools {
 
-    @Tool(description = "Returns a greeting message for the given name")
-    public String greet(String name) {
+    static final int MAX_NAME_LENGTH = 100;
+
+    @McpTool(
+        name = "greet",
+        title = "Greet",
+        description = "Returns a greeting message for the given name",
+        annotations = @McpTool.McpAnnotations(
+            title = "Greet",
+            readOnlyHint = true,
+            destructiveHint = false,
+            idempotentHint = true,
+            openWorldHint = false
+        )
+    )
+    public String greet(@McpToolParam(description = "Name of the person to greet (max. 100 characters)", required = true) String name) {
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("name must not be blank");
+        }
+        if (name.length() > MAX_NAME_LENGTH) {
+            throw new IllegalArgumentException("name must not be longer than %d characters".formatted(MAX_NAME_LENGTH));
+        }
         return "Hello, %s! Welcome to the MCP Hello World Server.".formatted(name);
     }
 
-    @Tool(description = "Returns the current server time as ISO-8601 string")
+    @McpTool(name = "serverTime", title = "Server Time",
+        description = "Returns the current server time as ISO-8601 string",
+        annotations = @McpTool.McpAnnotations(title = "Server Time", readOnlyHint = true,
+            destructiveHint = false, idempotentHint = false, openWorldHint = false))
+    @McpResource(uri = "time://server", name = "server-time", title = "Server Time",
+        description = "Current server time as ISO-8601 string")
     public String serverTime() {
         return java.time.Instant.now().toString();
     }
 }
 ```
 
+Was die Annotationen bewirken:
+
+- `description` von `@McpTool` und `@McpToolParam` landet im Toolkatalog
+  (`tools/list`). Das KI-Modell wählt anhand dieser Texte das passende Tool aus.
+  Aus den Parametern erzeugt Spring AI das JSON-Schema (`inputSchema`).
+- `@McpTool.McpAnnotations` setzt die MCP-Tool-Hinweise. `readOnlyHint = true`
+  und `destructiveHint = false` sagen dem Client, dass das Tool nichts verändert.
+  Der Server erzwingt diese Hinweise nicht, der Client wertet sie aus.
+- Eine Exception in der Methode geht als Tool-Fehler (`isError: true`) an den
+  Client zurück. `greet` prüft so die Eingabe, bevor es antwortet.
+- `@McpResource` stellt dieselbe Methode zusätzlich als lesbare Ressource unter
+  `time://server` bereit (`resources/list`, `resources/read`).
+
+Spring AI 2.1 ergänzt weitere Attribute:
+
+- `icons` (`@McpIcon`) auf `@McpTool` und `@McpResource` für Icons im Client.
+- `requiredCapabilities` (`McpClientCapability.SAMPLING`, `ROOTS`,
+  `ELICITATION_FORM`, `ELICITATION_URL`) deklariert Client-Fähigkeiten, ohne die
+  eine Methode nicht läuft. Nur der Modus `MODERN` wertet das Attribut aus.
+- `ttlMs` und `cacheScope` auf `@McpResource` erlauben Clients, das Ergebnis zu
+  cachen. Auch diese Attribute wertet nur `MODERN` aus, die übrigen Modi
+  ignorieren sie mit einer Warnung.
+
+Beim Start meldet der Server `No resource methods found` für den
+`SyncStatelessMcpResourceProvider`. Diese Warnung betrifft nur URI-Templates
+(`resources/templates/list`). Die Ressource `time://server` ist trotzdem
+registriert, das prüft `McpEndpointTests`.
+
 ---
 
-### 4. Tools als Bean registrieren (`HelloworldApplication.java`)
-
-Spring AI benötigt einen `ToolCallbackProvider`-Bean, der dem MCP-Server
-mitteilt, welche Tools exportiert werden sollen:
-
-```java
-@Bean
-public ToolCallbackProvider helloWorldToolProvider(HelloWorldTools helloWorldTools) {
-    return MethodToolCallbackProvider.builder()
-        .toolObjects(helloWorldTools)
-        .build();
-}
-```
-
----
-
-### 5. application.properties konfigurieren
+### 4. application.properties konfigurieren
 
 ```properties
 spring.application.name=helloworld
-
 spring.ai.mcp.server.name=hello-world-mcp
 spring.ai.mcp.server.version=1.0.0
-spring.ai.mcp.server.type=ASYNC        <-- nur für Webflux
-spring.ai.mcp.server.protocol=STATELESS  <-- siehe Abschnitt 5a
+spring.ai.mcp.server.protocol=STATELESS
 
 server.port=8080
+server.shutdown=graceful
+spring.threads.virtual.enabled=true
+
+server.jetty.threads.max=20
+server.jetty.max-connections=512
+server.jetty.connection-idle-timeout=15s
+server.forward-headers-strategy=framework
+spring.lifecycle.timeout-per-shutdown-phase=30s
+
+management.endpoints.web.exposure.include=health,info
+management.endpoint.health.probes.enabled=true
+management.health.livenessstate.enabled=true
+management.health.readinessstate.enabled=true
 ```
 
-- `type=ASYNC` aktiviert den reaktiven SSE-Transport (passend zu WebFlux).
-- `name` und `version` erscheinen im MCP-Handshake.
-- `protocol` bestimmt den Transport-Modus (`SSE`, `STREAMABLE`, `STATELESS`) —
-  siehe Abschnitt 5a für Details und Konsequenzen. Aktuell in diesem
-  Projekt: `STATELESS`.
+- `name` und `version` meldet der Server an Clients (`serverInfo`).
+- `protocol` wählt den Transport-Modus, siehe Abschnitt 4a.
+- `spring.threads.virtual.enabled` muss in der Datei stehen und nicht als
+  `-D`-Flag oder ConfigMap kommen, weil Spring AOT den Wert beim Build auswertet.
+  Mit virtuellen Threads begrenzt `server.jetty.threads.max` nur noch die Zahl
+  gleichzeitig laufender Requests.
+- Die Jetty-Werte sind klein gewählt, weil der Server wenige gleichzeitige
+  KI-Clients bedient. Ein kurzer Idle-Timeout sorgt dafür, dass offene
+  Keep-Alive-Verbindungen den Graceful Shutdown nicht verzögern.
+- `server.forward-headers-strategy=framework` wertet `X-Forwarded-*` hinter
+  einem Reverse Proxy oder Ingress aus.
+- Actuator stellt `/actuator/health/liveness` und `/actuator/health/readiness`
+  für Kubernetes-Probes bereit.
 
 ---
 
-### 5a. Protokoll-Variante wählen (`spring.ai.mcp.server.protocol`)
+### 4a. Protokoll-Variante wählen (`spring.ai.mcp.server.protocol`)
 
 Sowohl der WebMVC- als auch der WebFlux-Starter registrieren je nach Wert
-dieser Property eine von drei unterschiedlichen Transport-Implementierungen
+dieser Property eine von vier Transport-Implementierungen
 (`McpServerSseWebMvcAutoConfiguration`, `McpServerStreamableHttpWebMvcAutoConfiguration`,
-`McpServerStatelessWebMvcAutoConfiguration` — bzw. die WebFlux-Pendants). Es
-handelt sich also nicht nur um ein Flag, sondern um drei komplett
-unterschiedliche Server-Implementierungen mit eigenem Endpoint-Verhalten.
+`McpServerStatelessWebMvcAutoConfiguration`, `McpServerModernWebMvcAutoConfiguration`
+bzw. die WebFlux-Pendants). Die Property ist also kein einfaches Flag. Jeder Wert
+wählt eine eigene Server-Implementierung mit eigenem Endpoint-Verhalten.
 
 ```properties
-spring.ai.mcp.server.protocol=SSE | STREAMABLE | STATELESS
+spring.ai.mcp.server.protocol=SSE | STREAMABLE | STATELESS | MODERN
 ```
 
 #### `SSE` (deprecated, Legacy-Protokoll)
 
-- Zwei getrennte Endpoints: `GET /sse` (öffnet eine dauerhafte
-  SSE-Verbindung, liefert eine `sessionId`) und `POST /mcp/message`
-  (Client schickt JSON-RPC-Requests, verknüpft über die `sessionId` aus
-  dem SSE-Handshake).
-- Die zugehörigen Properties (`sse-endpoint`, `sse-message-endpoint`,
-  `base-url`, `keep-alive-interval`) sind in der aktuellen Version bereits
-  als `@deprecated` markiert — nur für ältere MCP-Clients gedacht, die das
-  neue Streamable-HTTP-Protokoll noch nicht unterstützen.
-- **Konsequenz:** voll zustandsbehaftet. Die offene SSE-Verbindung lebt auf
-  genau einer Server-Instanz; horizontale Skalierung erfordert Sticky
-  Sessions oder gemeinsam genutzten Session-Speicher. Fällt die Instanz
-  aus, bricht die Verbindung ab und der Client muss neu verbinden.
+- Der Server hat zwei getrennte Endpoints. `GET /sse` öffnet eine dauerhafte
+  SSE-Verbindung und liefert eine `sessionId`. Über `POST /mcp/message` schickt
+  der Client seine JSON-RPC-Requests und verknüpft sie über diese `sessionId`.
+- Die zugehörigen Properties `sse-endpoint` und `sse-message-endpoint` sind als
+  deprecated markiert. Der Modus ist nur für ältere MCP-Clients gedacht, die
+  Streamable HTTP noch nicht unterstützen.
+- Folgen für den Betrieb:
+  - Der Modus ist voll zustandsbehaftet. Die offene SSE-Verbindung lebt auf
+    genau einer Server-Instanz, horizontale Skalierung braucht Sticky Sessions
+    oder einen gemeinsamen Session-Speicher.
+  - Fällt die Instanz aus, bricht die Verbindung ab und der Client muss neu
+    verbinden.
 
 #### `STREAMABLE` (Standardwert)
 
 - Ein einzelner Endpoint (`spring.ai.mcp.server.streamable-http.mcp-endpoint`,
-  Default `/mcp`) für alle Requests. Der Server kann pro Response
-  entweder direkt JSON zurückgeben oder auf eine SSE-Stream-Antwort
-  „hochstufen“ (nötig für Server-Push wie Sampling-Requests oder
-  Change-Notifications).
-- Beim `initialize`-Call vergibt der Server eine Session, die der Client
-  über den Header `Mcp-Session-Id` bei allen Folgerequests mitschicken
-  muss. Zusätzliche Optionen: `keep-alive-interval` (Ping-Intervall für
-  offene Streams), `disallow-delete` (verbietet `DELETE /mcp`, also das
-  aktive Beenden der Session durch den Client).
-- **Konsequenz:** zustandsbehaftet, aber flexibler als `SSE`. Unterstützt
-  Resumability (Wiederaufnahme unterbrochener Streams über
-  `Last-Event-ID`) und bidirektionale Server→Client-Kommunikation. Für
-  horizontale Skalierung wird trotzdem entweder Sticky Routing (Session-ID
-  → gleiche Instanz) oder ein geteilter Session-Store benötigt.
+  Default `/mcp`) nimmt alle Requests an. Der Server gibt pro Response entweder
+  direkt JSON zurück oder antwortet mit einem SSE-Stream. Den Stream braucht er
+  für Server-Push wie Sampling-Requests oder Change-Notifications.
+- Beim `initialize`-Call vergibt der Server eine Session. Der Client schickt die
+  Session-ID im Header `Mcp-Session-Id` bei allen Folgerequests mit. Zusätzliche
+  Optionen sind `keep-alive-interval` (Ping-Intervall für offene Streams) und
+  `disallow-delete` (verbietet `DELETE /mcp`, mit dem der Client die Session
+  beendet).
+- Folgen für den Betrieb:
+  - Der Modus ist zustandsbehaftet, aber flexibler als `SSE`. Er unterstützt
+    die Wiederaufnahme unterbrochener Streams über `Last-Event-ID` und
+    Kommunikation vom Server zum Client.
+  - Horizontale Skalierung braucht trotzdem Sticky Routing (Session-ID zur
+    gleichen Instanz) oder einen geteilten Session-Store.
 
-#### `STATELESS`
+#### `STATELESS` (in diesem Projekt aktiv)
 
-- Derselbe `POST /mcp`-Endpoint wie bei `STREAMABLE`, aber **ohne**
-  Session-Konzept: kein `Mcp-Session-Id`-Header, keine offene
-  SSE-Verbindung, kein `DELETE /mcp`. Jeder Request (`initialize`,
-  `tools/list`, `tools/call`, …) wird unabhängig und vollständig
-  in sich abgeschlossen verarbeitet.
-- Verifiziert durch direkten Test gegen diesen Server: `tools/list`
-  funktioniert als eigenständiger `curl`-Aufruf ganz ohne vorheriges
-  `initialize` in derselben Verbindung und ohne jeglichen Session-Header.
-- **Konsequenz:**
-  - ✅ Beliebig horizontal skalierbar hinter einem einfachen Load Balancer
-    ohne Sticky Sessions. Jede Instanz kann jeden Request beantworten.
-  - ✅ Passt gut zu Serverless-Umgebungen mit kurzlebigen
-    Instanzen.
-  - ❌ Kein Server-initiierter Push: Sampling-Requests, `listChanged`-
-    Notifications für Tools/Resources/Prompts kommen beim Client nicht an,
-    da kein offener Stream existiert, über den der Server sie schicken
-    könnte.
-  - ❌ Keine Resumability. Ein abgebrochener Request muss vom Client
-    komplett wiederholt werden, es gibt nichts, an das angeknüpft werden
-    könnte.
-  - Sinnvoll, wenn die Tools selbst zustandslos sind (wie `greet` und
-    `serverTime` in diesem Projekt) und keine der Push-Fähigkeiten
-    benötigt werden.
+- Der Server nutzt denselben `POST /mcp`-Endpoint wie bei `STREAMABLE`, aber
+  ohne Session. Es gibt keinen `Mcp-Session-Id`-Header, keine offene
+  SSE-Verbindung und kein `DELETE /mcp`. Der Server verarbeitet jeden Request
+  (`initialize`, `tools/list`, `tools/call` usw.) für sich.
+- `tools/list` funktioniert als einzelner `curl`-Aufruf ohne vorheriges
+  `initialize` und ohne Session-Header. `McpEndpointTests` prüft genau das.
+- Folgen für den Betrieb:
+  - Der Server skaliert hinter einem einfachen Load Balancer ohne Sticky
+    Sessions. Jede Instanz kann jeden Request beantworten. Das passt auch zu
+    Serverless-Umgebungen mit kurzlebigen Instanzen.
+  - Server-Push fällt weg. Sampling-Requests und `listChanged`-Notifications
+    für Tools, Resources und Prompts erreichen den Client nicht, weil kein
+    offener Stream existiert.
+  - Unterbrochene Requests lassen sich nicht wieder aufnehmen. Der Client
+    wiederholt sie komplett.
+  - Der Modus eignet sich, wenn die Tools selbst zustandslos sind (wie `greet`
+    und `serverTime`) und keine Push-Funktionen gebraucht werden.
 
-Aktuell nutzt dieses Projekt (`application.properties`) den Modus
-`STATELESS`.
+#### `MODERN` (neu in Spring AI 2.1, MCP-Revision 2026-07-28)
+
+- Implementiert die MCP-Revision 2026-07-28 auf Basis des MCP Java SDK 2.2.
+  Das Protokoll selbst ist zustandslos und kennt weder `initialize`-Handshake
+  noch Session. `server/discover` liefert unterstützte Versionen, Capabilities und
+  Server-Info.
+- Jeder Request schickt die Header `Mcp-Method` und `MCP-Protocol-Version`,
+  bei `tools/call`, `resources/read` und `prompts/get` zusätzlich `Mcp-Name`.
+  Protokollversion und Client-Capabilities stehen außerdem im `_meta`-Block
+  der Params. Passen Header und Body nicht zusammen, antwortet der Server mit
+  JSON-RPC-Fehler `-32020`.
+- Die vorhandenen `@McpTool`- und `@McpResource`-Methoden laufen ohne
+  Codeänderung (abgesichert durch `McpModernEndpointTests`).
+- Rückfragen an den Client (Elicitation, Sampling) laufen als
+  Multi-Round-Trip. Die Methode gibt ein `InputRequiredResult` zurück, und der
+  Client wiederholt den Aufruf mit der Antwort. Benötigt eine Methode eine
+  Client-Fähigkeit zwingend, wird das mit
+  `@McpTool(requiredCapabilities = McpClientCapability.SAMPLING)` deklariert.
+- Server-Push (Listen-Änderungen, Resource-Updates) läuft über
+  `subscriptions/listen`, Fortschrittsmeldungen über einen
+  `McpSyncNotifier`-Parameter.
+- Neue Properties unter `spring.ai.mcp.server.modern.*`, unter anderem
+  `mcp-endpoint` (Default `/mcp`), `discover-ttl` / `list-ttl` mit
+  `discover-cache-scope` / `list-cache-scope` (Client-Caching, Default `0`
+  bzw. `private`), `page-size`, `max-request-size` (Default `16MB`) und
+  `request-state-secret`.
+- Folgen für den Betrieb:
+  - Der Server skaliert horizontal wie `STATELESS`. Zusätzlich gibt er
+    Clients Caching-Hinweise und kann ohne Session Änderungen pushen.
+  - Bei mehreren Instanzen muss `request-state-secret` (mindestens
+    32 Bytes) auf allen Instanzen gleich sein. Sonst erzeugt jede Instanz
+    einen eigenen Schlüssel, und die Folgeanfragen eines Multi-Round-Trip
+    müssen dieselbe Instanz treffen.
+  - Der Modus ist nicht abwärtskompatibel. Ein Client nach älterer Revision
+    (z. B. `initialize` ohne `Mcp-Method`-Header) bekommt HTTP 400. Den
+    Server erst umstellen, wenn alle genutzten Clients die Revision
+    2026-07-28 sprechen.
+
+Beispiel-Request im `MODERN`-Modus:
+
+```bash
+curl -s http://localhost:8080/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -H 'MCP-Protocol-Version: 2026-07-28' \
+  -H 'Mcp-Method: tools/call' -H 'Mcp-Name: greet' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+        "name":"greet","arguments":{"name":"Ada"},
+        "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                 "io.modelcontextprotocol/clientCapabilities":{}}}}'
+```
+
+Dieses Projekt bleibt bei `STATELESS`, damit bestehende Clients wie LM Studio
+weiter funktionieren. In `application.properties` steht ein auskommentierter
+Block für die Umstellung auf `MODERN`.
+
+---
+
+### 5. Tests ausführen
+
+```bash
+./mvnw verify
+```
+
+- `HelloWorldToolsTests` ruft die Tool-Methoden direkt auf und prüft die
+  Eingabevalidierung von `greet`.
+- `McpEndpointTests` startet den Server auf einem zufälligen Port und schickt
+  JSON-RPC-Requests an `/mcp` (`tools/list`, `tools/call`, `resources/list`,
+  `resources/read`).
+- `McpModernEndpointTests` macht dasselbe mit `protocol=MODERN` und prüft
+  zusätzlich, dass der Server Requests ohne die neuen Header ablehnt.
 
 ---
 
@@ -213,14 +374,25 @@ Aktuell nutzt dieses Projekt (`application.properties`) den Modus
 ./mvnw spring-boot:run
 ```
 
-Der Server lauscht auf `http://localhost:8080`.
+Der Server lauscht auf `http://localhost:8080`. Ein schneller Test im Modus
+`STATELESS`:
+
+```bash
+curl -s http://localhost:8080/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call",
+       "params":{"name":"greet","arguments":{"name":"Ada"}}}'
+
+curl -s http://localhost:8080/actuator/health/readiness
+```
 
 ---
 
 ## LM Studio
 
-Passend zum aktuell konfigurierten `protocol=STATELESS` (bzw. `STREAMABLE`)
-wird der Streamable-HTTP-Endpoint `/mcp` verwendet, **nicht** `/sse`:
+Passend zum konfigurierten `protocol=STATELESS` (bzw. `STREAMABLE`) nutzt der
+Client den Streamable-HTTP-Endpoint `/mcp`, nicht `/sse`:
 
 ```json
 {
@@ -233,7 +405,8 @@ wird der Streamable-HTTP-Endpoint `/mcp` verwendet, **nicht** `/sse`:
 }
 ```
 
-> **Achtung:** `/sse` existiert nur, wenn `spring.ai.mcp.server.protocol=SSE`
-> gesetzt ist (siehe Abschnitt 5a). Mit dem aktuellen `STATELESS`-Modus ist
-> dieser Endpoint nicht registriert — ein Client, der auf `type: sse` /
-> `/sse` konfiguriert ist, kann sich nicht verbinden.
+> **Achtung:** `/sse` existiert nur mit `spring.ai.mcp.server.protocol=SSE`
+> (siehe Abschnitt 4a). Im Modus `STATELESS` ist dieser Endpoint nicht
+> registriert, ein Client mit `type: sse` bzw. `/sse` kann sich nicht verbinden.
+> Mit `protocol=MODERN` schlägt die Verbindung ebenfalls fehl, solange LM Studio
+> die Revision 2026-07-28 nicht unterstützt.
