@@ -35,7 +35,6 @@ src/test/java/com/example/helloworld/
   HelloWorldToolsTests.java    Unit-Tests der Tool-Methoden
   McpEndpointTests.java        HTTP-Tests gegen /mcp im Modus STATELESS
   McpModernEndpointTests.java  HTTP-Tests gegen /mcp im Modus MODERN
-  HelloworldApplicationTests.java  Kontext-Test
 ```
 
 ## Arbeitsschritte
@@ -47,12 +46,13 @@ curl -s -o spring-init.zip "https://start.spring.io/starter.zip?\
 type=maven-project&language=java&bootVersion=4.2.0\
 &groupId=com.example&artifactId=helloworld\
 &packageName=com.example.helloworld&javaVersion=25\
-&dependencies=configuration-processor,spring-ai-mcp-server,actuator"
+&dependencies=spring-ai-mcp-server,actuator"
 unzip spring-init.zip
 ```
 
 Spring Initializr liefert ein fertiges Maven-Projekt mit `mvnw`, `.gitignore` und
-einer leeren `HelloworldApplication.java`. Die Spring-AI-Version steuert die BOM
+einer leeren `HelloworldApplication.java`. Die leeren Metadaten-Elemente (`name`,
+`licenses`, `scm` usw.) aus der generierten `pom.xml` kann man löschen. Die Spring-AI-Version steuert die BOM
 `org.springframework.ai:spring-ai-bom` über die Property `spring-ai.version` (hier `2.1.0`).
 Spring AI 2.1 ist für Spring Boot 4.2 gebaut, beide Versionen sollten gemeinsam
 angehoben werden.
@@ -149,11 +149,11 @@ public class HelloWorldTools {
     @McpTool(name = "serverTime", title = "Server Time",
         description = "Returns the current server time as ISO-8601 string",
         annotations = @McpTool.McpAnnotations(title = "Server Time", readOnlyHint = true,
-            destructiveHint = false, idempotentHint = false, openWorldHint = false))
+            destructiveHint = false, openWorldHint = false))
     @McpResource(uri = "time://server", name = "server-time", title = "Server Time",
         description = "Current server time as ISO-8601 string")
     public String serverTime() {
-        return java.time.Instant.now().toString();
+        return Instant.now().toString();
     }
 }
 ```
@@ -165,7 +165,11 @@ Was die Annotationen bewirken:
   Aus den Parametern erzeugt Spring AI das JSON-Schema (`inputSchema`).
 - `@McpTool.McpAnnotations` setzt die MCP-Tool-Hinweise. `readOnlyHint = true`
   und `destructiveHint = false` sagen dem Client, dass das Tool nichts verändert.
-  Der Server erzwingt diese Hinweise nicht, der Client wertet sie aus.
+  Der Server erzwingt diese Hinweise nicht, der Client wertet sie aus. Nicht
+  gesetzte Hinweise haben die Defaults der MCP-Spezifikation (`readOnlyHint` und
+  `idempotentHint` `false`, `destructiveHint` und `openWorldHint` `true`). `title`
+  in `McpAnnotations` muss gesetzt bleiben, sonst schickt Spring AI
+  `"title":""` an den Client.
 - Eine Exception in der Methode geht als Tool-Fehler (`isError: true`) an den
   Client zurück. `greet` prüft so die Eingabe, bevor es antwortet.
 - `@McpResource` stellt dieselbe Methode zusätzlich als lesbare Ressource unter
@@ -196,20 +200,14 @@ spring.ai.mcp.server.name=hello-world-mcp
 spring.ai.mcp.server.version=1.0.0
 spring.ai.mcp.server.protocol=STATELESS
 
-server.port=8080
-server.shutdown=graceful
 spring.threads.virtual.enabled=true
 
 server.jetty.threads.max=20
 server.jetty.max-connections=512
 server.jetty.connection-idle-timeout=15s
 server.forward-headers-strategy=framework
-spring.lifecycle.timeout-per-shutdown-phase=30s
 
 management.endpoints.web.exposure.include=health,info
-management.endpoint.health.probes.enabled=true
-management.health.livenessstate.enabled=true
-management.health.readinessstate.enabled=true
 ```
 
 - `name` und `version` meldet der Server an Clients (`serverInfo`).
@@ -223,8 +221,13 @@ management.health.readinessstate.enabled=true
   Keep-Alive-Verbindungen den Graceful Shutdown nicht verzögern.
 - `server.forward-headers-strategy=framework` wertet `X-Forwarded-*` hinter
   einem Reverse Proxy oder Ingress aus.
+- Port 8080, `server.shutdown=graceful` und
+  `spring.lifecycle.timeout-per-shutdown-phase=30s` sind in Spring Boot 4.2
+  Defaults und stehen deshalb nicht in der Datei.
 - Actuator stellt `/actuator/health/liveness` und `/actuator/health/readiness`
-  für Kubernetes-Probes bereit.
+  für Kubernetes-Probes bereit. Seit Spring Boot 4 ist
+  `management.endpoint.health.probes.enabled` per Default `true`, die
+  Probe-Indikatoren braucht man nicht mehr einzeln einzuschalten.
 
 ---
 

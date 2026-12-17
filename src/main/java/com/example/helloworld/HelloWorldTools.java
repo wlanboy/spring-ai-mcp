@@ -1,5 +1,7 @@
 package com.example.helloworld;
 
+import java.time.Instant;
+
 import org.springframework.ai.mcp.annotation.McpResource;
 import org.springframework.ai.mcp.annotation.McpTool;
 import org.springframework.ai.mcp.annotation.McpToolParam;
@@ -40,7 +42,6 @@ public class HelloWorldTools {
             title = "Server Time",
             readOnlyHint = true,
             destructiveHint = false,
-            idempotentHint = false,
             openWorldHint = false
         )
     )
@@ -51,6 +52,6 @@ public class HelloWorldTools {
         description = "Current server time as ISO-8601 string"
     )
     public String serverTime() {
-        return java.time.Instant.now().toString();
+        return Instant.now().toString();
     }
 }
